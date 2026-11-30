@@ -120,9 +120,11 @@ class GraphRetriever:
             rel_type_filter_clauses.append("type(r) IN $allowed_rel_types")
         if denied_rel_types:
             rel_type_filter_clauses.append("NOT type(r) IN $denied_rel_types")
-        rel_filter_string = " WHERE " + \
-            " AND ".join(
-                rel_type_filter_clauses) if rel_type_filter_clauses else ""
+        # Never through a chunk node: a graph indexed before chunks moved to
+        # Qdrant still has :GraphChunk nodes (until its next indexing deletes
+        # them), and they are not knowledge.
+        rel_type_filter_clauses.append("none(x IN nodes(p) WHERE x:GraphChunk)")
+        rel_filter_string = " WHERE " + " AND ".join(rel_type_filter_clauses)
 
         # Using ID checks.
         # Since center_node_ids are strings (from Qdrant payload/elementId),
