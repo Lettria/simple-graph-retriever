@@ -270,15 +270,6 @@ class GraphRetriever:
             subgraph[0]["nodes"] = sorted(
                 subgraph[0]["nodes"], key=lambda node: node.get("chunk_score", 0), reverse=True)
 
-        if not include_chunks and subgraph:
-            nodes_to_keep = [node for node in subgraph[0]
-                             ["nodes"] if "text" not in node]
-            node_ids_to_keep = {node["element_id"] for node in nodes_to_keep}
-            relationships_to_keep = [rel for rel in subgraph[0]["relationships"]
-                                     if rel["start_node_element_id"] in node_ids_to_keep and rel["end_node_element_id"] in node_ids_to_keep]
-            subgraph[0]["nodes"] = nodes_to_keep
-            subgraph[0]["relationships"] = relationships_to_keep
-
         if not config.include_scores and subgraph:
             for node in subgraph[0]["nodes"]:
                 node.pop("chunk_score", None)
@@ -393,15 +384,6 @@ class GraphRetriever:
 
             subgraph[0]["nodes"] = sorted(
                 subgraph[0]["nodes"], key=lambda node: node.get("chunk_score", 0), reverse=True)
-
-        if not include_chunks and subgraph:
-            nodes_to_keep = [node for node in subgraph[0]
-                             ["nodes"] if "text" not in node]
-            node_ids_to_keep = {node["element_id"] for node in nodes_to_keep}
-            relationships_to_keep = [rel for rel in subgraph[0]["relationships"]
-                                     if rel["start_node_element_id"] in node_ids_to_keep and rel["end_node_element_id"] in node_ids_to_keep]
-            subgraph[0]["nodes"] = nodes_to_keep
-            subgraph[0]["relationships"] = relationships_to_keep
 
         if not config.include_scores and subgraph:
             for node in subgraph[0]["nodes"]:

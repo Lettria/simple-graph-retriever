@@ -306,111 +306,95 @@ class GraphIndexer:
         return vectors
 
     def create_chunks(self):
-        logger.info("2️⃣  Creating GraphChunks...")
+        """
+        Prepares the chunk index: an empty `chunks` collection. The chunks
+        themselves (one text per node) are built and embedded by
+        `index_chunks`, straight into Qdrant: they are not stored in the graph
+        (older versions wrote `:GraphChunk` nodes, deleted here if present).
+        """
+        logger.info("2️⃣  Preparing the chunk index...")
         self._clear_graph_chunks()
 
-        # Rewritten to remove dependency on APOC.text.join for compatibility
-        query = """
+    # One page of nodes (after `$after`, in id order) with the text of their
+    # chunk: labels, properties and up to 10 neighbours, in a fixed order, so
+    # the same node and neighbourhood always give the same text (and the same
+    # embedding, reusable from one indexing to the next). Standard Cypher (no
+    # APOC), for Neo4j and FalkorDB.
+    _CHUNK_PAGE_QUERY = """
         MATCH (n)
-        WHERE NOT n:GraphChunk AND NOT n:Community
-        AND NOT (n)<-[:CENTERED_ON]-(:GraphChunk)
-        WITH n 
+        WHERE NOT n:GraphChunk AND NOT n:Community AND toString({id_fn}(n)) > $after
+        WITH n ORDER BY toString({id_fn}(n)) LIMIT $batch_size
 
         // 1. Textualize Properties (Standard Cypher)
         WITH n,
              reduce(s = "", l IN labels(n) | s + l + ", ") as lbls,
-             reduce(s = "", k IN [k IN keys(properties(n)) WHERE k <> 'uuid' AND k <> 'community_id'] | 
+             reduce(s = "", k IN [k IN keys(properties(n)) WHERE k <> 'uuid' AND k <> 'community_id'] |
                 s + k + ": " + toString(properties(n)[k]) + "\n") as props_text
 
         // 2. Gather Context
-        CALL {
+        CALL {{
             WITH n
             MATCH (n)-[r]-(m)
+            WHERE NOT m:GraphChunk AND NOT m:Community
             WITH type(r) as rel_type, labels(m) as n_labels, m
-            // A fixed order: the same neighbourhood always gives the same
-            // chunk text (and the same 10 neighbours), so its embedding can
-            // be reused from one indexing to the next.
             ORDER BY rel_type, head(labels(m)), coalesce(m.label, m.name, ""), coalesce(m.uuid, "")
             LIMIT 10
             RETURN collect(
-                rel_type + " -> " + head(labels(m)) + ":" + 
+                rel_type + " -> " + head(labels(m)) + ":" +
                 coalesce(m.label, m.name, "Node")
             ) as context_list
-        }
+        }}
 
         // 3. Format
-        WITH n, lbls, props_text, 
+        WITH n, lbls, props_text,
              reduce(s = "", c IN context_list | s + c + "\n") as context_text
 
-        WITH n, 
-             "Node: " + lbls + "\nProps:\n" + props_text + "\nContext:\n" + context_text as chunk_text
-
-        CREATE (c:GraphChunk {
-            id: randomUUID(),
-            community_id: n.community_id,
-            text: chunk_text
-        })
-        CREATE (c)-[:CENTERED_ON]->(n)
-        RETURN count(c) as created_count
-        """
-
-        result = self.db.query(query)
-        # Handle list of dicts result
-        count = result[0]["created_count"] if result else 0
-        logger.info(f"✅ Total chunks created: {count}")
+        RETURN toString({id_fn}(n)) as center_node_id,
+               n.community_id as comm_id,
+               "Node: " + lbls + "\nProps:\n" + props_text + "\nContext:\n" + context_text as text
+        ORDER BY center_node_id
+    """
 
     def index_chunks(self):
+        """
+        Embeds one chunk per node into the `chunks` collection, a page of
+        nodes at a time. A point's payload names its node (`center_node_id`)
+        and community: that is what retrieval reads, nothing in the graph.
+        """
         logger.info("3️⃣  Indexing Chunks...")
-        id_fn = self.db.id_function
-        # Using toString for ID compatibility
-        fetch_query = f"""
-        MATCH (c:GraphChunk)-[:CENTERED_ON]->(n)
-        WHERE c.indexed IS NULL
-        RETURN c.id as id, c.text as text, c.community_id as comm_id,
-               toString({id_fn}(n)) as center_node_id
-        LIMIT $batch_size
-        """
-
-        mark_done_query = """
-        MATCH (c:GraphChunk) WHERE c.id IN $ids
-        SET c.indexed = true
-        """
-
+        query = self._CHUNK_PAGE_QUERY.format(id_fn=self.db.id_function)
+        after = ""
+        total = 0
         while True:
             records = self.db.query(
-                fetch_query, params={"batch_size": self.vector_batch_size}
+                query, params={"after": after, "batch_size": self.vector_batch_size}
             )
             if not records:
                 break
+            after = records[-1]["center_node_id"]
 
-            texts = [r["text"] for r in records]
-            ids = [r["id"] for r in records]  # Chunk IDs are UUID strings
-
-            vectors = self.embed_batch(texts)
-            points = []
-            for i, rec in enumerate(records):
-                if not vectors[i]:
-                    continue
-                points.append(
-                    PointStruct(
-                        id=rec["id"],
-                        vector=vectors[i],
-                        payload={
-                            "text": rec["text"],
-                            "community_id": rec["comm_id"],
-                            "center_node_id": rec["center_node_id"],
-                            "type": "chunk",
-                        },
-                    )
+            vectors = self.embed_batch([r["text"] for r in records])
+            points = [
+                PointStruct(
+                    id=str(uuid.uuid4()),
+                    vector=vectors[i],
+                    payload={
+                        "text": rec["text"],
+                        "community_id": rec["comm_id"],
+                        "center_node_id": rec["center_node_id"],
+                        "type": "chunk",
+                    },
                 )
-
+                for i, rec in enumerate(records)
+                if vectors[i]
+            ]
             if points:
                 self.qdrant.upsert(
                     collection_name=self.chunks_collection, points=points
                 )
-
-            self.db.query(mark_done_query, params={"ids": ids})
+            total += len(points)
             logger.info(f"   Indexed {len(points)} chunks.")
+        logger.info(f"✅ Total chunks indexed: {total}")
 
     # The communities not indexed yet, smallest first (so that, under the run's
     # character budget, the largest communities are the ones cut down), with

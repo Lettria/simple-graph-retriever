@@ -150,12 +150,16 @@ The `index()` method runs the full, idempotent pipeline to populate Qdrant with 
 ```python
 # This runs the full pipeline:
 # 1. Community detection
-# 2. Chunk creation
-# 3. Chunk and Community indexing
+# 2. Chunk indexing (one text per node, embedded into Qdrant)
+# 3. Community indexing
 client.index()
 
 print("Indexing complete!")
 ```
+
+#### Chunks
+
+Each node gets one **chunk**: a text with its labels, its properties (except `uuid` and `community_id`) and up to 10 neighbours (`TYPE -> Label:name`, in a fixed order, so the same neighbourhood always gives the same text). The chunks are built in Cypher a page of nodes at a time (in id order), embedded, and written **only to Qdrant** (`chunks` collection): the payload holds the text, the node's id (`center_node_id`) and its `community_id`, which is all retrieval reads. Nothing is written to the graph: older versions stored the chunks as `:GraphChunk` nodes linked to their node by `:CENTERED_ON`, which doubled the graph, made every query exclude them, and came back with every expanded subgraph. Indexing deletes those nodes when it finds them.
 
 #### Community summaries
 
@@ -169,7 +173,7 @@ client = GraphRetrievalClient(embed_fn=embed, summarize_fn=summarize)
 client.index()
 ```
 
-- The summary is written from **all the data of the community**: every node is given to the model as one line with its labels, its name, **all its properties** (values cut at 300 characters) and **all its relationships**, outgoing (`-TYPE-> Label "name"`) and incoming (`<-TYPE- Label "name"`), for example `Drug "Keytruda" {class: PD-1}; -TREATS-> Condition "Melanoma"; <-MAKES- Company "Merck"`. (The `GraphChunk` text is not used: it drops the direction of relationships and keeps 10 neighbours at most.) A community too large for one prompt (40,000 characters) is summarized in batches, and the batches' summaries are summarized in turn until one is left. The prompt is `SUMMARY_PROMPT` in `community_summary.py`: strict rules (no external knowledge, no embellishing adjectives, only the labels and relationship types provided, no blank-node identifiers such as `BN:Employment_1`, relationship types as plain words, no "this community" opening, at most 100 words, only the final summary text with no drafts or commentary) and a 3-to-5-sentence goal.
+- The summary is written from **all the data of the community**: every node is given to the model as one line with its labels, its name, **all its properties** (values cut at 300 characters) and **all its relationships**, outgoing (`-TYPE-> Label "name"`) and incoming (`<-TYPE- Label "name"`), for example `Drug "Keytruda" {class: PD-1}; -TREATS-> Condition "Melanoma"; <-MAKES- Company "Merck"`. (The chunk text is not used: it drops the direction of relationships and keeps 10 neighbours at most.) A community too large for one prompt (40,000 characters) is summarized in batches, and the batches' summaries are summarized in turn until one is left. The prompt is `SUMMARY_PROMPT` in `community_summary.py`: strict rules (no external knowledge, no embellishing adjectives, only the labels and relationship types provided, no blank-node identifiers such as `BN:Employment_1`, relationship types as plain words, no "this community" opening, at most 100 words, only the final summary text with no drafts or commentary) and a 3-to-5-sentence goal.
 - Without `summarize_fn`, or when a call fails, the summary is the list of the community's five best-connected nodes (`Key Elements:` lines), and `c.summarized` is `false` (`true` when an LLM wrote it). A failed call never fails the indexing.
 - Cost grows with the graph, and with how much data each node carries: the lines of the whole graph go through the model once per `index()`. `SummaryLimits` (in `community_summary.py`, passed as `GraphIndexer(summary_limits=...)`) bounds it: `max_chars_per_run` (default 12 million characters) is a budget over the run, after which a community is cut to its best-connected nodes (at least `min_chars_per_community` each); communities are indexed smallest first, so the largest are the ones cut.
 - Communities are detected with a fixed Leiden seed and node order, so the same graph gives the same communities.
