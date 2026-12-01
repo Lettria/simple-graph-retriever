@@ -223,16 +223,18 @@ If there is no seed and no freeform row, retrieval returns `None`.
 **6. Expand the subgraph around the seeds.** One query takes every path of 1 to `max_hops` (1) relationships, **in either direction**, from each seed:
 
 ```cypher
-MATCH (n) WHERE toString(elementId(n)) IN $ids
-MATCH p=(n)-[r*1..{max_hops}]-(m)
+MATCH (n) WHERE toString(elementId(n)) IN $ids AND NOT n:GraphChunk
+OPTIONAL MATCH p=(n)-[*1..{max_hops}]-(m)
 WHERE none(x IN nodes(p) WHERE x:GraphChunk)
-UNWIND nodes(p) AS node
-UNWIND relationships(p) AS rel
+  // with allowed_rel_types: AND all(x IN relationships(p) WHERE type(x) IN $allowed_rel_types)
+  // with denied_rel_types:  AND none(x IN relationships(p) WHERE type(x) IN $denied_rel_types)
+UNWIND (CASE WHEN p IS NULL THEN [n] ELSE nodes(p) END) AS node
+UNWIND (CASE WHEN p IS NULL THEN [null] ELSE relationships(p) END) AS rel
 RETURN collect(DISTINCT node {.*, element_id: ...}) AS nodes,
        collect(DISTINCT rel {.*, element_id: ..., type: type(rel), start_node_element_id: ..., end_node_element_id: ...}) AS relationships
 ```
 
-Every node and relationship on those paths is returned once, with **all its properties** (`.*`) and its id; a relationship comes with its type and the ids of its two ends. Paths through a `:GraphChunk` node are skipped: a graph indexed by an older version keeps those nodes until its next indexing. With `max_hops=1`, the result is the seeds and their direct neighbours; each extra hop can multiply its size by the graph's average degree.
+Every node and relationship on those paths is returned once, with **all its properties** (`.*`) and its id; a relationship comes with its type and the ids of its two ends. A seed with no path (no relationship, or none that passes the filters) still comes back, on its own. The relationship-type filters apply to **every** relationship of a path: with `allowed_rel_types`, a 2-hop path is kept only if both its relationships are allowed. Paths through a `:GraphChunk` node are skipped: a graph indexed by an older version keeps those nodes until its next indexing. With `max_hops=1`, the result is the seeds and their direct neighbours; each extra hop can multiply its size by the graph's average degree.
 
 **7. Score and order.** A node that came from a chunk gets that chunk's score (`chunk_score`); a node whose community matched in step 2 gets that community's score (`community_score`). Nodes are sorted by chunk score, highest first; the others keep their order after them. Both scores are removed from the result unless `include_scores=True`.
 
@@ -252,8 +254,6 @@ Every node and relationship on those paths is returned once, with **all its prop
 | `include_scores` | `False` | 7 |
 
 **Known limitations.**
-- **A seed with no relationship adds nothing**: step 6 only returns nodes on paths of at least one relationship, so an isolated node is lost even when its chunk matched best.
-- **`allowed_rel_types` / `denied_rel_types` fail on Neo4j 5**: they are applied as `type(r)` to `r`, which is a list in the variable-length pattern of step 6, and Neo4j rejects the query (`Type mismatch: expected Relationship but was List<Relationship>`). They need to test every relationship of the path instead (`all(x IN relationships(p) WHERE type(x) IN $allowed_rel_types)`).
 - **Community nodes (step 4) are unranked**, as said above.
 - **`include_chunks` has no effect**: chunks live in Qdrant only, so there are no chunk nodes to include.
 
@@ -290,7 +290,7 @@ advanced_config = RetrievalConfig(
     max_hops=2,
     community_expansion_limit=5,
 
-    # --- Relationship Filtering (see Known limitations: broken on Neo4j 5) ---
+    # --- Relationship Filtering (applies to every relationship of a path) ---
     allowed_rel_types=["HAS_SON", "MARRIED_TO", "SUCCESSOR_OF"],
     denied_rel_types=["HAS_SERVANT"]
 )

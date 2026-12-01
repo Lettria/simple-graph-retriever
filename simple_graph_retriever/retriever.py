@@ -115,32 +115,37 @@ class GraphRetriever:
     ):
         id_fn = self.db.id_function
 
-        rel_type_filter_clauses = []
+        # Conditions on each expansion path: the relationship types are
+        # tested on every relationship of the path (`r` would be a list in a
+        # variable-length pattern, which type() rejects), and a path never
+        # goes through a chunk node (a graph indexed before chunks moved to
+        # Qdrant keeps its :GraphChunk nodes until its next indexing).
+        path_filters = ["none(x IN nodes(p) WHERE x:GraphChunk)"]
         if allowed_rel_types:
-            rel_type_filter_clauses.append("type(r) IN $allowed_rel_types")
+            path_filters.append(
+                "all(x IN relationships(p) WHERE type(x) IN $allowed_rel_types)"
+            )
         if denied_rel_types:
-            rel_type_filter_clauses.append("NOT type(r) IN $denied_rel_types")
-        # Never through a chunk node: a graph indexed before chunks moved to
-        # Qdrant still has :GraphChunk nodes (until its next indexing deletes
-        # them), and they are not knowledge.
-        rel_type_filter_clauses.append("none(x IN nodes(p) WHERE x:GraphChunk)")
-        rel_filter_string = " WHERE " + " AND ".join(rel_type_filter_clauses)
+            path_filters.append(
+                "none(x IN relationships(p) WHERE type(x) IN $denied_rel_types)"
+            )
 
-        # Using ID checks.
-        # Since center_node_ids are strings (from Qdrant payload/elementId),
-        # If FalkorDB, we must treat them as INTs in the WHERE clause unless we cast ID(n) to string in the match.
-        # It is safer to cast ID(n) to string in the WHERE for compatibility: toString(ID(n)) IN $ids
-
+        # Center node ids are strings (Qdrant payloads, elementId), so the id
+        # is compared as a string: this also works with FalkorDB's integer ids.
+        # OPTIONAL MATCH: a seed with no path (no relationship, or none that
+        # passes the filters) still comes back, on its own.
+        where = " AND ".join(path_filters)
         query = f"""
             MATCH (n)
-            WHERE toString({id_fn}(n)) IN $ids
-            MATCH p=(n)-[r*1..{max_hops}]-(m)
-            {rel_filter_string}
-            UNWIND nodes(p) as node
-            UNWIND relationships(p) as rel
+            WHERE toString({id_fn}(n)) IN $ids AND NOT n:GraphChunk
+            OPTIONAL MATCH p=(n)-[*1..{max_hops}]-(m)
+            WHERE {where}
+            WITH n, p
+            UNWIND (CASE WHEN p IS NULL THEN [n] ELSE nodes(p) END) as node
+            UNWIND (CASE WHEN p IS NULL THEN [null] ELSE relationships(p) END) as rel
             RETURN collect(DISTINCT node {{.*, element_id: toString({id_fn}(node))}}) as nodes,
-                   collect(DISTINCT rel {{.*, element_id: toString({id_fn}(rel)), type: type(rel), 
-                           start_node_element_id: toString({id_fn}(startNode(rel))), 
+                   collect(DISTINCT rel {{.*, element_id: toString({id_fn}(rel)), type: type(rel),
+                           start_node_element_id: toString({id_fn}(startNode(rel))),
                            end_node_element_id: toString({id_fn}(endNode(rel)))}}) as relationships
         """
 
