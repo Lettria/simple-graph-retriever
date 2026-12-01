@@ -25,6 +25,7 @@ This SDK handles the heavy lifting of graph processing, including:
     - [Initializing the Client](#initializing-the-client)
     - [Indexing the Graph](#indexing-the-graph)
     - [Retrieving a Subgraph](#retrieving-a-subgraph)
+      - [How retrieval works](#how-retrieval-works)
       - [Basic Retrieval](#basic-retrieval)
       - [Advanced Retrieval with Graph Expansion Control](#advanced-retrieval-with-graph-expansion-control)
     - [Natural Language to Cypher](#natural-language-to-cypher)
@@ -189,19 +190,86 @@ client.clear_index()
 
 Use the `retrieve_graph()` method to query your indexed graph. The `RetrievalConfig` model allows for fine-grained control over the process.
 
+#### How retrieval works
+
+`retrieve_graph(query, config)` turns a question into a **subgraph**: the nodes and relationships around the parts of the graph that match it. It never writes to the graph and never calls an LLM, except for the optional NL2Cypher step. Here is everything it does, in order (`iter_retrieve_graph()` runs the same steps and reports each one, see [Streaming Retrieval Progress](#streaming-retrieval-progress)).
+
+**What indexing left behind.** `client.index()` prepared three Qdrant collections, each searched by vector similarity with the question:
+
+| Collection | One point per | Its text (what was embedded) | Payload read by retrieval |
+|---|---|---|---|
+| `communities` | community (a cluster of densely connected nodes, found by Leiden) | the community's summary (an LLM's, with a `summarize_fn`, else its five best-connected nodes) | `community_id` |
+| `chunks` | node | its labels, properties and up to 10 neighbours (see [Chunks](#chunks)) | `center_node_id` (the node's id), `community_id` |
+| `schema` | node label and relationship pattern | `NodeLabel: Drug / Count / Properties: name (e.g. "Keytruda"), ...`, or `Relationship: (Drug)-[:TREATS]->(Condition) / ...` | `text` (given to the LLM) |
+
+In the graph, every node of a community carries its `community_id` and the `:_CommunityMember` label.
+
+**1. Embed the question.** `embed_fn([query])` gives one vector, used by the next two searches. If it fails (empty vector), retrieval stops and returns `None`.
+
+**2. Find the matching communities** (`use_communities`, default on). The `max_communities` (3) closest summaries in `communities`, keeping only those scoring at least `community_score_threshold` (0.4, cosine similarity), then cut at the first sharp drop: going down the ranking, a result stops the list when its score is more than `community_score_drop_off_pct` (7%) below the previous one. This gives the question's topics, and a score for each.
+
+**3. Find the matching nodes through their chunks** (`use_chunks`, default on). The `max_chunks` (10) closest chunks in `chunks`, **restricted to the communities of step 2** when it found some (anywhere in the graph otherwise), with their own threshold (`chunk_score_threshold`, 0.4) and drop-off (`chunk_score_drop_off_pct`, 20%). Each chunk names its node (`center_node_id`): these nodes are the first **seed nodes**, the precise entry points, each with its chunk score.
+
+**4. Add nodes from the matching communities** (`use_communities`). Up to `community_expansion_limit` (25) nodes of the step 2 communities, read from the graph (`MATCH (n:_CommunityMember) WHERE n.community_id IN $cids ... LIMIT`), are added to the seeds. They widen the answer to the topic around the precise matches. They are not ranked: which 25 nodes of a large community come back is up to the database.
+
+**5. Ask an LLM for more seeds, or for rows** (`use_nl2cypher`, default on, only with an `llm_fn`; skipped with a warning otherwise). See [Natural Language to Cypher](#natural-language-to-cypher) for the options. In detail:
+- the question is embedded again, and the `top_k_schema` (10) closest descriptions in `schema` (labels with their properties and an example value, relationship patterns) form the slice of the schema the LLM sees;
+- the prompt asks for up to `max_queries` (3) Cypher queries, using only that schema, no APOC, each with a `LIMIT result_limit` (50), or `NONE` when the schema is not relevant;
+- code fences are stripped, the answer is split on blank lines and cut to `max_queries`, a `LIMIT` is appended to any query that has none, and the queries run in parallel (a failing query is logged and gives no rows);
+- in `"seed_nodes"` mode (default) each query returns an `id` column: those nodes join the seeds. In `"freeform"` mode the rows are returned as they are, in `result.cypher_results`, and add no seed.
+
+If there is no seed and no freeform row, retrieval returns `None`.
+
+**6. Expand the subgraph around the seeds.** One query takes every path of 1 to `max_hops` (1) relationships, **in either direction**, from each seed:
+
+```cypher
+MATCH (n) WHERE toString(elementId(n)) IN $ids
+MATCH p=(n)-[r*1..{max_hops}]-(m)
+WHERE none(x IN nodes(p) WHERE x:GraphChunk)
+UNWIND nodes(p) AS node
+UNWIND relationships(p) AS rel
+RETURN collect(DISTINCT node {.*, element_id: ...}) AS nodes,
+       collect(DISTINCT rel {.*, element_id: ..., type: type(rel), start_node_element_id: ..., end_node_element_id: ...}) AS relationships
+```
+
+Every node and relationship on those paths is returned once, with **all its properties** (`.*`) and its id; a relationship comes with its type and the ids of its two ends. Paths through a `:GraphChunk` node are skipped: a graph indexed by an older version keeps those nodes until its next indexing. With `max_hops=1`, the result is the seeds and their direct neighbours; each extra hop can multiply its size by the graph's average degree.
+
+**7. Score and order.** A node that came from a chunk gets that chunk's score (`chunk_score`); a node whose community matched in step 2 gets that community's score (`community_score`). Nodes are sorted by chunk score, highest first; the others keep their order after them. Both scores are removed from the result unless `include_scores=True`.
+
+**8. Return** a `RetrievalResult`: `nodes`, `relationships`, `generated_cypher` (the NL2Cypher queries, if any) and `cypher_results` (their rows, in `"freeform"` mode). It is context for an LLM or an application, not a written answer; `result.to_markdown()` renders it as text.
+
+**Defaults at a glance** (`RetrievalConfig`):
+
+| Field | Default | Step |
+|---|---|---|
+| `use_communities`, `max_communities` | `True`, 3 | 2, 4 |
+| `community_score_threshold`, `community_score_drop_off_pct` | 0.4, 0.07 | 2 |
+| `use_chunks`, `max_chunks` | `True`, 10 | 3 |
+| `chunk_score_threshold`, `chunk_score_drop_off_pct` | 0.4, 0.2 | 3 |
+| `community_expansion_limit` | 25 | 4 |
+| `use_nl2cypher`, `nl2cypher_mode`, `nl2cypher_config` | `True`, `"seed_nodes"`, `CypherGenerationConfig(top_k_schema=10, max_queries=3, result_limit=50)` | 5 |
+| `max_hops`, `allowed_rel_types`, `denied_rel_types` | 1, `None`, `None` | 6 |
+| `include_scores` | `False` | 7 |
+
+**Known limitations.**
+- **A seed with no relationship adds nothing**: step 6 only returns nodes on paths of at least one relationship, so an isolated node is lost even when its chunk matched best.
+- **`allowed_rel_types` / `denied_rel_types` fail on Neo4j 5**: they are applied as `type(r)` to `r`, which is a list in the variable-length pattern of step 6, and Neo4j rejects the query (`Type mismatch: expected Relationship but was List<Relationship>`). They need to test every relationship of the path instead (`all(x IN relationships(p) WHERE type(x) IN $allowed_rel_types)`).
+- **Community nodes (step 4) are unranked**, as said above.
+- **`include_chunks` has no effect**: chunks live in Qdrant only, so there are no chunk nodes to include.
+
 #### Basic Retrieval
 
 ```python
-from graph_retrieval_sdk.models import RetrievalConfig
-import json
+from simple_graph_retriever.models import RetrievalConfig
 
 query = "Who was the emperor of Rome?"
 config = RetrievalConfig()
 
-subgraph = client.retriever.retrieve_graph(query, config)
+result = client.retrieve_graph(query, config)
 
-if subgraph:
-    print(f"Retrieved {len(subgraph[0]['nodes'])} nodes and {len(subgraph[0]['relationships'])} relationships.")
+if result:
+    print(f"Retrieved {len(result.nodes)} nodes and {len(result.relationships)} relationships.")
+    print(result.to_markdown())
 ```
 
 #### Advanced Retrieval with Graph Expansion Control
@@ -209,7 +277,7 @@ if subgraph:
 Customize the `RetrievalConfig` to tune the retrieval and expansion behavior.
 
 ```python
-from graph_retrieval_sdk.models import RetrievalConfig
+from simple_graph_retriever.models import RetrievalConfig
 
 query = "Tell me about the Roman emperors and their families, but exclude servants."
 
@@ -222,15 +290,15 @@ advanced_config = RetrievalConfig(
     max_hops=2,
     community_expansion_limit=5,
 
-    # --- Relationship Filtering ---
+    # --- Relationship Filtering (see Known limitations: broken on Neo4j 5) ---
     allowed_rel_types=["HAS_SON", "MARRIED_TO", "SUCCESSOR_OF"],
     denied_rel_types=["HAS_SERVANT"]
 )
 
-subgraph = client.retriever.retrieve_graph(query, advanced_config)
+result = client.retrieve_graph(query, advanced_config)
 
-if subgraph:
-    print(f"Retrieved {len(subgraph[0]['nodes'])} nodes with advanced configuration.")
+if result:
+    print(f"Retrieved {len(result.nodes)} nodes with advanced configuration.")
 
 # Close the client connection when done
 client.close()
@@ -310,17 +378,16 @@ See `examples/retrieve_stream.py` for a full runnable example, including the NL2
 The project is organized as a standard Python package:
 
 ```
-├── graph_retrieval_sdk/
+├── simple_graph_retriever/
 │   ├── __init__.py
-│   ├── client.py         # Main client class
-│   ├── config.py         # Configuration and logging setup
-│   ├── indexer.py        # Logic for indexing the graph
+│   ├── client.py             # Main client class (GraphRetrievalClient)
+│   ├── config.py             # Configuration and logging setup
+│   ├── db_adapter.py         # Neo4j and FalkorDB adapters
+│   ├── indexer.py            # Indexing: schema, communities, chunks
 │   ├── community_summary.py  # LLM summaries of communities (map-reduce)
-│   ├── retriever.py      # Logic for retrieving subgraphs
-│   ├── db/               # Database adapters
-│   │   ├── neo4j.py
-│   │   └── falkordb.py
-│   └── models.py         # Pydantic models (e.g., RetrievalConfig)
+│   ├── retriever.py          # Retrieval of subgraphs (see "How retrieval works")
+│   ├── nl2cypher.py          # Natural language to Cypher (CypherGenerator)
+│   └── models.py             # Pydantic models (RetrievalConfig, RetrievalResult, ...)
 ├── tests/
 ├── examples/
 ├── pyproject.toml        # Project metadata and dependencies
