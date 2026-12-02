@@ -219,6 +219,7 @@ class GraphRetriever:
             nl_result = self.cypher_generator.query(
                 query, self.llm_fn, config.nl2cypher_config,
                 execute=True, mode=config.nl2cypher_mode,
+                query_embedding=query_embedding,
             )
             generated_cypher = nl_result.cypher
             if config.nl2cypher_mode == "seed_nodes":
@@ -352,6 +353,7 @@ class GraphRetriever:
             nl_result = self.cypher_generator.query(
                 query, self.llm_fn, config.nl2cypher_config,
                 execute=True, mode=config.nl2cypher_mode,
+                query_embedding=query_embedding,
             )
             generated_cypher = nl_result.cypher
             if config.nl2cypher_mode == "seed_nodes":

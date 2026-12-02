@@ -204,7 +204,7 @@ Use the `retrieve_graph()` method to query your indexed graph. The `RetrievalCon
 
 In the graph, every node of a community carries its `community_id` and the `:_CommunityMember` label.
 
-**1. Embed the question.** `embed_fn([query])` gives one vector, used by the next two searches. If it fails (empty vector), retrieval stops and returns `None`.
+**1. Embed the question.** `embed_fn([query])` gives one vector, used by the next two searches and by NL2Cypher's schema search (step 5). If it fails (empty vector), retrieval stops and returns `None`.
 
 **2. Find the matching communities** (`use_communities`, default on). The `max_communities` (3) closest summaries in `communities`, keeping only those scoring at least `community_score_threshold` (0.4, cosine similarity), then cut at the first sharp drop: going down the ranking, a result stops the list when its score is more than `community_score_drop_off_pct` (7%) below the previous one. This gives the question's topics, and a score for each.
 
@@ -213,7 +213,7 @@ In the graph, every node of a community carries its `community_id` and the `:_Co
 **4. Add nodes from the matching communities** (`use_communities`). Up to `community_expansion_limit` (25) nodes of the step 2 communities, read from the graph (`MATCH (n:_CommunityMember) WHERE n.community_id IN $cids ... LIMIT`), are added to the seeds. They widen the answer to the topic around the precise matches. They are not ranked: which 25 nodes of a large community come back is up to the database.
 
 **5. Ask an LLM for more seeds, or for rows** (`use_nl2cypher`, default on, only with an `llm_fn`; skipped with a warning otherwise). See [Natural Language to Cypher](#natural-language-to-cypher) for the options. In detail:
-- the question is embedded again, and the `top_k_schema` (10) closest descriptions in `schema` (labels with their properties and an example value, relationship patterns) form the slice of the schema the LLM sees;
+- the `top_k_schema` (10) descriptions in `schema` closest to the question's vector (the one from step 1, not embedded again; labels with their properties and an example value, relationship patterns) form the slice of the schema the LLM sees;
 - the prompt asks for up to `max_queries` (3) Cypher queries, using only that schema, no APOC, each with a `LIMIT result_limit` (50), or `NONE` when the schema is not relevant;
 - code fences are stripped, the answer is split on blank lines and cut to `max_queries`, a `LIMIT` is appended to any query that has none, and the queries run in parallel (a failing query is logged and gives no rows);
 - in `"seed_nodes"` mode (default) each query returns an `id` column: those nodes join the seeds. In `"freeform"` mode the rows are returned as they are, in `result.cypher_results`, and add no seed.

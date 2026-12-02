@@ -91,9 +91,14 @@ Cypher query:"""
         llm_fn: Callable[[str], str],
         config: Optional[CypherGenerationConfig] = None,
         mode: Literal["seed_nodes", "freeform"] = "freeform",
+        query_embedding: Optional[List[float]] = None,
     ) -> List[str]:
+        """`query_embedding` is the question's vector when the caller already
+        has it (a retrieval embeds the question first); without it, the
+        question is embedded here."""
         config = config or CypherGenerationConfig()
-        query_embedding = self.embed_fn([query])[0]
+        if query_embedding is None:
+            query_embedding = self.embed_fn([query])[0]
         schema_context = self._retrieve_schema_context(
             query_embedding, config.top_k_schema
         )
@@ -111,9 +116,12 @@ Cypher query:"""
         config: Optional[CypherGenerationConfig] = None,
         execute: bool = True,
         mode: Literal["seed_nodes", "freeform"] = "freeform",
+        query_embedding: Optional[List[float]] = None,
     ) -> NLQueryResult:
         config = config or CypherGenerationConfig()
-        cyphers = self.generate_cypher(query, llm_fn, config, mode=mode)
+        cyphers = self.generate_cypher(
+            query, llm_fn, config, mode=mode, query_embedding=query_embedding
+        )
         if not execute or not cyphers:
             return NLQueryResult(cypher=cyphers, results=[[] for _ in cyphers])
 
