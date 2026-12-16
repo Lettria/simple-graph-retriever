@@ -1,10 +1,11 @@
 from typing import Callable, List, Optional
 from qdrant_client import QdrantClient
 from qdrant_client.http.models import Filter, FieldCondition, MatchAny
-from .models import RetrievalConfig, RetrievalResult, RetrievalStepEvent, RetrievalStepSubEvent
+from .models import RetrievalConfig, RetrievalResult, RetrievalStepEvent, RetrievalStepSubEvent, RetrievalTarget
 from .config import logger
 from .db_adapter import GraphAdapter
 from .nl2cypher import CypherGenerator
+from .targets import find_targets
 
 
 class GraphRetriever:
@@ -105,6 +106,35 @@ class GraphRetriever:
             f"Community expansion: {len(seed_ids)} additional seed nodes from {len(community_ids)} communities"
         )
         return seed_ids
+
+    def retrieve_targets(
+        self, query_embedding, center_node_ids: list, chunk_results: list, config: RetrievalConfig
+    ) -> List[RetrievalTarget]:
+        """
+        The nodes of `config.target_types` closest to the seeds. Every seed counts
+        by its similarity to the question: those that came from a community or a
+        generated Cypher query have no score yet, so theirs is read here, with the
+        same threshold as the node search.
+        """
+        if not config.target_types:
+            return []
+        scores = {c["center_node_id"]: c["score"] for c in chunk_results}
+        unscored = list({i for i in center_node_ids if i not in scores})
+        if unscored:
+            results = self.search_qdrant(
+                self.chunks_collection, query_embedding, len(unscored),
+                filters=Filter(must=[FieldCondition(
+                    key="center_node_id", match=MatchAny(any=unscored))]),
+                score_threshold=config.node_score_threshold)
+            scores.update({r.payload["center_node_id"]: r.score for r in results})
+        targets = find_targets(
+            self.db, scores, config.target_types, config.max_targets, config.target_max_hops,
+            config.allowed_rel_types, config.denied_rel_types)
+        logger.info(
+            f"Target search: {len(targets)} nodes of types {config.target_types} "
+            f"from {len(scores)} scored seed nodes"
+        )
+        return targets
 
     def fetch_subgraph(
         self,
@@ -252,6 +282,15 @@ class GraphRetriever:
             yield RetrievalStepEvent(key="done", title="Done", result=None)
             return
 
+        targets = self.retrieve_targets(
+            query_embedding, center_node_ids, chunk_results, config)
+        if config.target_types:
+            yield RetrievalStepEvent(
+                key="targets", title="Finding the closest matches",
+                output=f"Found {len(targets)} nodes of type {', '.join(config.target_types)}.",
+                data={"targets": [t.model_dump() for t in targets]},
+            )
+
         logger.info(
             f"Expanding subgraph from {len(center_node_ids)} seed nodes (max_hops={config.max_hops})"
         )
@@ -285,6 +324,7 @@ class GraphRetriever:
             result = RetrievalResult(
                 nodes=[], relationships=[],
                 generated_cypher=generated_cypher, cypher_results=cypher_results,
+                targets=targets,
             )
             yield RetrievalStepEvent(
                 key="subgraph", title="Expanding subgraph",
@@ -301,6 +341,7 @@ class GraphRetriever:
         result = RetrievalResult(
             nodes=subgraph[0]["nodes"], relationships=subgraph[0]["relationships"],
             generated_cypher=generated_cypher, cypher_results=cypher_results,
+            targets=targets,
         )
         yield RetrievalStepEvent(
             key="subgraph", title="Expanding subgraph",
@@ -368,6 +409,9 @@ class GraphRetriever:
         if not center_node_ids and not cypher_results:
             return None
 
+        targets = self.retrieve_targets(
+            query_embedding, center_node_ids, chunk_results, config)
+
         logger.info(
             f"Expanding subgraph from {len(center_node_ids)} seed nodes (max_hops={config.max_hops})"
         )
@@ -401,6 +445,7 @@ class GraphRetriever:
             return RetrievalResult(
                 nodes=[], relationships=[],
                 generated_cypher=generated_cypher, cypher_results=cypher_results,
+                targets=targets,
             )
 
         logger.info(
@@ -410,4 +455,5 @@ class GraphRetriever:
         return RetrievalResult(
             nodes=subgraph[0]["nodes"], relationships=subgraph[0]["relationships"],
             generated_cypher=generated_cypher, cypher_results=cypher_results,
+            targets=targets,
         )

@@ -1,6 +1,6 @@
 import warnings
 from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class CypherGenerationConfig(BaseModel):
@@ -41,6 +41,11 @@ class RetrievalConfig(BaseModel):
     use_nl2cypher: bool = True
     nl2cypher_mode: Literal["seed_nodes", "freeform"] = "seed_nodes"
     nl2cypher_config: Optional[CypherGenerationConfig] = None
+    # Also return the nodes of these types (labels) closest to what the search
+    # found, ranked, in `RetrievalResult.targets`. None: no such search.
+    target_types: Optional[List[str]] = None
+    max_targets: int = Field(default=10, ge=1)
+    target_max_hops: int = Field(default=3, ge=0)
 
     @model_validator(mode="before")
     @classmethod
@@ -90,11 +95,36 @@ class RetrievalRelationship(BaseModel):
         return iter(self.model_dump().items())
 
 
+class TargetPathStep(BaseModel):
+    element_id: str
+    label: str
+    # The relationship that leads to this node; None on the first one.
+    relationship_type: Optional[str] = None
+
+
+class TargetMatch(BaseModel):
+    """A node the search found, and the way from it to the target."""
+
+    element_id: str
+    label: str
+    score: float  # its embedding similarity to the question
+    distance: int  # relationships to the target; 0: it is the target
+    path: List[TargetPathStep]  # from the node found to the target, both included
+
+
+class RetrievalTarget(BaseModel):
+    node: RetrievalNode
+    # Orders the targets of one search; not a probability, nor comparable between searches.
+    relevance: float
+    matches: List[TargetMatch]  # why it was found, the most telling first
+
+
 class RetrievalResult(BaseModel):
     nodes: List[RetrievalNode]
     relationships: List[RetrievalRelationship]
     generated_cypher: List[str] = []
     cypher_results: List[List[Dict[str, Any]]] = []  # cypher_results[i] came from generated_cypher[i]
+    targets: List[RetrievalTarget] = []  # best first; only with RetrievalConfig.target_types
 
     def __iter__(self):
         return iter(self.model_dump().items())
@@ -110,7 +140,18 @@ class RetrievalResult(BaseModel):
         Textualize the retrieval result in Markdown format.
         Only prints properties and relationships if they exist.
         """
-        lines = ["# Nodes\n"]
+        lines = []
+        if self.targets:
+            lines.append("# Closest matches\n")
+            for rank, target in enumerate(self.targets, 1):
+                lines.append(f"{rank}. {target.node.label or target.node.element_id}")
+                for match in target.matches:
+                    steps = [match.path[0].label or match.path[0].element_id]
+                    for step in match.path[1:]:
+                        steps.append(f"-[{step.relationship_type}]- {step.label or step.element_id}")
+                    lines.append(f"   - {' '.join(steps)}")
+            lines.append("")
+        lines.append("# Nodes\n")
 
         # Map node element_id to label for relationships
         node_label_map = {
