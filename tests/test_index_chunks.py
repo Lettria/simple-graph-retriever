@@ -80,3 +80,10 @@ def test_an_empty_graph_indexes_nothing():
 
     assert embedded == []
     assert indexer.qdrant.points == []
+
+
+def test_list_properties_are_written_out():
+    """toString() refuses a list: each value is written, whatever the property holds."""
+    query = GraphIndexer._CHUNK_PAGE_QUERY
+    assert "toString(properties(n)[k])" not in query
+    assert "v IN [] + properties(n)[k]" in query

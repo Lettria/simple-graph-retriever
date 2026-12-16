@@ -325,11 +325,13 @@ class GraphIndexer:
         WHERE NOT n:GraphChunk AND NOT n:Community AND toString({id_fn}(n)) > $after
         WITH n ORDER BY toString({id_fn}(n)) LIMIT $batch_size
 
-        // 1. Textualize Properties (Standard Cypher)
+        // 1. Textualize Properties (Standard Cypher). `[] + value`: a list of
+        // values is written "a, b" (toString() refuses lists), a single one as is.
         WITH n,
              reduce(s = "", l IN labels(n) | s + l + ", ") as lbls,
              reduce(s = "", k IN [k IN keys(properties(n)) WHERE k <> 'uuid' AND k <> 'community_id'] |
-                s + k + ": " + toString(properties(n)[k]) + "\n") as props_text
+                s + k + ": " + reduce(t = "", v IN [] + properties(n)[k] |
+                    t + CASE WHEN t = "" THEN "" ELSE ", " END + toString(v)) + "\n") as props_text
 
         // 2. Gather Context
         CALL {{
