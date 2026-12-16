@@ -208,7 +208,7 @@ In the graph, every node of a community carries its `community_id` and the `:_Co
 
 **2. Find the matching communities** (`use_communities`, default on). The `max_communities` (3) closest summaries in `communities`, keeping only those scoring at least `community_score_threshold` (0.4, cosine similarity), then cut at the first sharp drop: going down the ranking, a result stops the list when its score is more than `community_score_drop_off_pct` (7%) below the previous one. This gives the question's topics, and a score for each.
 
-**3. Find the matching nodes through their chunks** (`use_chunks`, default on). The `max_chunks` (10) closest chunks in `chunks`, **restricted to the communities of step 2** when it found some (anywhere in the graph otherwise), with their own threshold (`chunk_score_threshold`, 0.4) and drop-off (`chunk_score_drop_off_pct`, 20%). Each chunk names its node (`center_node_id`): these nodes are the first **seed nodes**, the precise entry points, each with its chunk score.
+**3. Find the matching nodes through their chunks** (`use_nodes`, default on). The `max_seed_nodes` (10) closest chunks in `chunks`, **restricted to the communities of step 2** when it found some (anywhere in the graph otherwise), with their own threshold (`node_score_threshold`, 0.4) and drop-off (`node_score_drop_off_pct`, 20%). Each chunk names its node (`center_node_id`): these nodes are the first **seed nodes**, the precise entry points, each with its chunk score.
 
 **4. Add nodes from the matching communities** (`use_communities`). Up to `community_expansion_limit` (25) nodes of the step 2 communities, read from the graph (`MATCH (n:_CommunityMember) WHERE n.community_id IN $cids ... LIMIT`), are added to the seeds. They widen the answer to the topic around the precise matches. They are not ranked: which 25 nodes of a large community come back is up to the database.
 
@@ -236,7 +236,7 @@ RETURN collect(DISTINCT node {.*, element_id: ...}) AS nodes,
 
 Every node and relationship on those paths is returned once, with **all its properties** (`.*`) and its id; a relationship comes with its type and the ids of its two ends. A seed with no path (no relationship, or none that passes the filters) still comes back, on its own. The relationship-type filters apply to **every** relationship of a path: with `allowed_rel_types`, a 2-hop path is kept only if both its relationships are allowed. Paths through a `:GraphChunk` node are skipped: a graph indexed by an older version keeps those nodes until its next indexing. With `max_hops=1`, the result is the seeds and their direct neighbours; each extra hop can multiply its size by the graph's average degree.
 
-**7. Score and order.** A node that came from a chunk gets that chunk's score (`chunk_score`); a node whose community matched in step 2 gets that community's score (`community_score`). Nodes are sorted by chunk score, highest first; the others keep their order after them. Both scores are removed from the result unless `include_scores=True`.
+**7. Score and order.** A node that came from a chunk gets that chunk's score (`node_score`); a node whose community matched in step 2 gets that community's score (`community_score`). Nodes are sorted by chunk score, highest first; the others keep their order after them. Both scores are removed from the result unless `include_scores=True`.
 
 **8. Return** a `RetrievalResult`: `nodes`, `relationships`, `generated_cypher` (the NL2Cypher queries, if any) and `cypher_results` (their rows, in `"freeform"` mode). It is context for an LLM or an application, not a written answer; `result.to_markdown()` renders it as text.
 
@@ -246,12 +246,14 @@ Every node and relationship on those paths is returned once, with **all its prop
 |---|---|---|
 | `use_communities`, `max_communities` | `True`, 3 | 2, 4 |
 | `community_score_threshold`, `community_score_drop_off_pct` | 0.4, 0.07 | 2 |
-| `use_chunks`, `max_chunks` | `True`, 10 | 3 |
-| `chunk_score_threshold`, `chunk_score_drop_off_pct` | 0.4, 0.2 | 3 |
+| `use_nodes`, `max_seed_nodes` | `True`, 10 | 3 |
+| `node_score_threshold`, `node_score_drop_off_pct` | 0.4, 0.2 | 3 |
 | `community_expansion_limit` | 25 | 4 |
 | `use_nl2cypher`, `nl2cypher_mode`, `nl2cypher_config` | `True`, `"seed_nodes"`, `CypherGenerationConfig(top_k_schema=10, max_queries=3, result_limit=50)` | 5 |
 | `max_hops`, `allowed_rel_types`, `denied_rel_types` | 1, `None`, `None` | 6 |
 | `include_scores` | `False` | 7 |
+
+**Renamed in 1.0.0rc36.** A chunk is one node as a search text, so the parameters are named after nodes: `use_chunks` is now `use_nodes`, `max_chunks` is `max_seed_nodes`, `chunk_score_threshold` is `node_score_threshold` and `chunk_score_drop_off_pct` is `node_score_drop_off_pct`. `RetrievalConfig` still accepts the old names, with a `DeprecationWarning` (the new one wins when both are given). Two renames have no fallback: the score that `include_scores=True` leaves on a node is `node_score` (was `chunk_score`), and the streamed step is `key="nodes"` (was `"chunks"`).
 
 **Known limitations.**
 - **Community nodes (step 4) are unranked**, as said above.
@@ -284,7 +286,7 @@ query = "Tell me about the Roman emperors and their families, but exclude servan
 advanced_config = RetrievalConfig(
     # --- Retrieval Settings ---
     max_communities=5,
-    max_chunks=15,
+    max_seed_nodes=15,
 
     # --- Graph Expansion Settings ---
     max_hops=2,

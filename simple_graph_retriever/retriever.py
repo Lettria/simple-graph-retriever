@@ -70,7 +70,7 @@ class GraphRetriever:
         return community_results
 
     def retrieve_chunks(self, query_embedding, community_results: list, config: RetrievalConfig):
-        if not config.use_chunks:
+        if not config.use_nodes:
             return []
         filters = None
         if community_results:
@@ -78,8 +78,8 @@ class GraphRetriever:
             filters = Filter(must=[FieldCondition(
                 key="community_id", match=MatchAny(any=community_ids))])
 
-        results = self.search_qdrant(self.chunks_collection, query_embedding, config.max_chunks, filters=filters,
-                                     score_threshold=config.chunk_score_threshold, score_drop_off_pct=config.chunk_score_drop_off_pct)
+        results = self.search_qdrant(self.chunks_collection, query_embedding, config.max_seed_nodes, filters=filters,
+                                     score_threshold=config.node_score_threshold, score_drop_off_pct=config.node_score_drop_off_pct)
         chunk_results = [{"center_node_id": r.payload["center_node_id"], "score": r.score} for r in results]
         logger.info(
             f"Vector search: {len(chunk_results)} matching chunks "
@@ -187,16 +187,13 @@ class GraphRetriever:
 
         chunk_results = []
         center_node_ids = []
-        if config.use_chunks:
+        if config.use_nodes:
             chunk_results = self.retrieve_chunks(
                 query_embedding, community_results, config)
             center_node_ids += [c["center_node_id"] for c in chunk_results]
             yield RetrievalStepEvent(
-                key="chunks", title="Searching chunks",
-                output=(
-                    f"Found {len(chunk_results)} matching chunks across "
-                    f"{len({c['center_node_id'] for c in chunk_results})} distinct nodes."
-                ),
+                key="nodes", title="Searching nodes",
+                output=f"Found {len(chunk_results)} matching nodes.",
                 data={"results": chunk_results},
             )
         if config.use_communities:
@@ -265,22 +262,22 @@ class GraphRetriever:
         )
 
         if subgraph and subgraph[0].get("nodes"):
-            chunk_scores = {c["center_node_id"]: c["score"]
+            node_scores = {c["center_node_id"]: c["score"]
                             for c in chunk_results}
             for node in subgraph[0]["nodes"]:
                 node_id = node.get("element_id")
                 community_id = node.get("community_id")
-                if node_id in chunk_scores:
-                    node["chunk_score"] = chunk_scores[node_id]
+                if node_id in node_scores:
+                    node["node_score"] = node_scores[node_id]
                 if community_id in community_scores:
                     node["community_score"] = community_scores[community_id]
 
             subgraph[0]["nodes"] = sorted(
-                subgraph[0]["nodes"], key=lambda node: node.get("chunk_score", 0), reverse=True)
+                subgraph[0]["nodes"], key=lambda node: node.get("node_score", 0), reverse=True)
 
         if not config.include_scores and subgraph:
             for node in subgraph[0]["nodes"]:
-                node.pop("chunk_score", None)
+                node.pop("node_score", None)
                 node.pop("community_score", None)
 
         if not subgraph:
@@ -338,7 +335,7 @@ class GraphRetriever:
 
         chunk_results = []
         center_node_ids = []
-        if config.use_chunks:
+        if config.use_nodes:
             chunk_results = self.retrieve_chunks(
                 query_embedding, community_results, config)
             center_node_ids += [c["center_node_id"] for c in chunk_results]
@@ -381,22 +378,22 @@ class GraphRetriever:
         )
 
         if subgraph and subgraph[0].get("nodes"):
-            chunk_scores = {c["center_node_id"]: c["score"]
+            node_scores = {c["center_node_id"]: c["score"]
                             for c in chunk_results}
             for node in subgraph[0]["nodes"]:
                 node_id = node.get("element_id")
                 community_id = node.get("community_id")
-                if node_id in chunk_scores:
-                    node["chunk_score"] = chunk_scores[node_id]
+                if node_id in node_scores:
+                    node["node_score"] = node_scores[node_id]
                 if community_id in community_scores:
                     node["community_score"] = community_scores[community_id]
 
             subgraph[0]["nodes"] = sorted(
-                subgraph[0]["nodes"], key=lambda node: node.get("chunk_score", 0), reverse=True)
+                subgraph[0]["nodes"], key=lambda node: node.get("node_score", 0), reverse=True)
 
         if not config.include_scores and subgraph:
             for node in subgraph[0]["nodes"]:
-                node.pop("chunk_score", None)
+                node.pop("node_score", None)
                 node.pop("community_score", None)
 
         if not subgraph:

@@ -15,7 +15,7 @@ if __name__ == "__main__":
             query,
             RetrievalConfig(
                 use_communities=True,
-                use_chunks=True,
+                use_nodes=True,
             ),
         )
         if full_subgraph:
@@ -31,7 +31,7 @@ if __name__ == "__main__":
 
         print("\n--- Chunk-only mode ---")
         chunk_only_subgraph = client.retriever.retrieve_graph(
-            query, RetrievalConfig(use_communities=False, use_chunks=True)
+            query, RetrievalConfig(use_communities=False, use_nodes=True)
         )
         if chunk_only_subgraph:
             print(
@@ -44,7 +44,7 @@ if __name__ == "__main__":
 
         print("\n--- Community-only mode ---")
         community_only_subgraph = client.retriever.retrieve_graph(
-            query, RetrievalConfig(use_communities=True, use_chunks=False)
+            query, RetrievalConfig(use_communities=True, use_nodes=False)
         )
         if community_only_subgraph:
             print(
