@@ -126,13 +126,14 @@ def test_matches_are_capped_but_all_count():
 class FakeQdrant:
     """The node search finds the woman; a search by node id scores the dance."""
 
-    def __init__(self):
+    def __init__(self, by_id_score=0.7):
         self.by_id = []
+        self.by_id_score = by_id_score
 
     def search(self, collection_name, query_vector, limit, query_filter=None, **kwargs):
         if query_filter and query_filter.must[0].key == "center_node_id":
             self.by_id.append((query_filter.must[0].match.any, kwargs["score_threshold"]))
-            return [SimpleNamespace(payload={"center_node_id": "dance"}, score=0.7)]
+            return [SimpleNamespace(payload={"center_node_id": "dance"}, score=self.by_id_score)]
         return [SimpleNamespace(payload={"center_node_id": "woman"}, score=0.8)]
 
 
@@ -170,8 +171,8 @@ def test_with_target_types_the_same_subgraph_and_the_targets():
     plain = r.retrieve_graph("q", RetrievalConfig(use_communities=False))
     result = r.retrieve_graph("q", config)
     assert (result.nodes, result.relationships) == (plain.nodes, plain.relationships)
-    # The seed of the generated Cypher gets its similarity, with the node search's threshold.
-    assert qdrant.by_id == [(["dance"], config.node_score_threshold)]
+    # The seed of the generated Cypher gets its similarity.
+    assert qdrant.by_id == [(["dance"], None)]
     assert ids(result.targets) == ["A"]
     assert result.targets[0].relevance == pytest.approx(0.8 * 0.5 + 0.7 * 0.25)
     assert "1. A\n   - woman -[APPEARS_IN]- A" in result.to_markdown()
@@ -179,3 +180,19 @@ def test_with_target_types_the_same_subgraph_and_the_targets():
     events = list(r.iter_retrieve_graph("q", config))
     assert [e.key for e in events][-3:] == ["targets", "subgraph", "done"]
     assert events[-1].result == result
+
+
+def test_a_node_found_by_cypher_counts_below_the_threshold():
+    config = RetrievalConfig(use_nodes=False, use_communities=False, target_types=FILM)
+    r = retriever(graph(), FakeQdrant(by_id_score=0.1))
+    result = r.retrieve_graph("who dances?", config)
+    assert ids(result.targets) == ["A"]
+    assert result.targets[0].relevance == pytest.approx(0.1 * 0.25)
+    assert list(r.iter_retrieve_graph("who dances?", config))[-1].result == result
+
+
+def test_a_node_found_by_a_community_needs_the_threshold():
+    config = RetrievalConfig(target_types=FILM)
+    r = retriever(graph(), FakeQdrant(by_id_score=0.1))
+    assert r.retrieve_targets([0.1, 0.2], ["dance"], [], [], config) == []
+    assert ids(r.retrieve_targets([0.1, 0.2], ["dance"], ["dance"], [], config)) == ["A"]

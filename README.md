@@ -328,7 +328,7 @@ It uses the labels of the graph only: nothing to index again. Each node the sear
 relevance(target) = sum over its seeds of  score * 0.5 ^ distance / log2(1 + n)
 ```
 
-- `score` is the seed's embedding similarity to the question. Seeds from a community or a generated Cypher query get theirs too, and count only above `node_score_threshold`.
+- `score` is the seed's embedding similarity to the question. Seeds from a community or a generated Cypher query get theirs too: those from a community count only above `node_score_threshold`, those from Cypher always count, since the query picked them for the question.
 - `distance` is the number of relationships to the target (0 when the search found the target itself).
 - `n` is how many targets the seed reaches at that distance or closer: a brand linked to every film says little about any of them.
 

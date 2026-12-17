@@ -108,13 +108,16 @@ class GraphRetriever:
         return seed_ids
 
     def retrieve_targets(
-        self, query_embedding, center_node_ids: list, chunk_results: list, config: RetrievalConfig
+        self, query_embedding, center_node_ids: list, cypher_node_ids: list,
+        chunk_results: list, config: RetrievalConfig
     ) -> List[RetrievalTarget]:
         """
         The nodes of `config.target_types` closest to the seeds. Every seed counts
         by its similarity to the question: those that came from a community or a
-        generated Cypher query have no score yet, so theirs is read here, with the
-        same threshold as the node search.
+        generated Cypher query have no score yet, so theirs is read here. Those
+        from a community need the same threshold as the node search; those from
+        Cypher (`cypher_node_ids`) always count: the query picked them for the
+        question, whose wording may be far from their text ("who is a physicist").
         """
         if not config.target_types:
             return []
@@ -125,8 +128,13 @@ class GraphRetriever:
                 self.chunks_collection, query_embedding, len(unscored),
                 filters=Filter(must=[FieldCondition(
                     key="center_node_id", match=MatchAny(any=unscored))]),
-                score_threshold=config.node_score_threshold)
-            scores.update({r.payload["center_node_id"]: r.score for r in results})
+                score_threshold=None)
+            from_cypher = set(cypher_node_ids)
+            for r in results:
+                node_id = r.payload["center_node_id"]
+                if r.score >= config.node_score_threshold or (
+                        node_id in from_cypher and r.score > 0):
+                    scores[node_id] = r.score
         targets = find_targets(
             self.db, scores, config.target_types, config.max_targets, config.target_max_hops,
             config.allowed_rel_types, config.denied_rel_types)
@@ -217,6 +225,7 @@ class GraphRetriever:
 
         chunk_results = []
         center_node_ids = []
+        cypher_node_ids = []
         if config.use_nodes:
             chunk_results = self.retrieve_chunks(
                 query_embedding, community_results, config)
@@ -251,9 +260,10 @@ class GraphRetriever:
             generated_cypher = nl_result.cypher
             if config.nl2cypher_mode == "seed_nodes":
                 for rows in nl_result.results:
-                    center_node_ids += [
+                    cypher_node_ids += [
                         str(r["id"]) for r in rows if r.get("id") is not None
                     ]
+                center_node_ids += cypher_node_ids
             else:
                 cypher_results = nl_result.results
             total_rows = sum(len(rows) for rows in nl_result.results)
@@ -283,7 +293,7 @@ class GraphRetriever:
             return
 
         targets = self.retrieve_targets(
-            query_embedding, center_node_ids, chunk_results, config)
+            query_embedding, center_node_ids, cypher_node_ids, chunk_results, config)
         if config.target_types:
             yield RetrievalStepEvent(
                 key="targets", title="Finding the closest matches",
@@ -376,6 +386,7 @@ class GraphRetriever:
 
         chunk_results = []
         center_node_ids = []
+        cypher_node_ids = []
         if config.use_nodes:
             chunk_results = self.retrieve_chunks(
                 query_embedding, community_results, config)
@@ -396,9 +407,10 @@ class GraphRetriever:
             generated_cypher = nl_result.cypher
             if config.nl2cypher_mode == "seed_nodes":
                 for rows in nl_result.results:
-                    center_node_ids += [
+                    cypher_node_ids += [
                         str(r["id"]) for r in rows if r.get("id") is not None
                     ]
+                center_node_ids += cypher_node_ids
             else:
                 cypher_results = nl_result.results
         elif config.use_nl2cypher:
@@ -410,7 +422,7 @@ class GraphRetriever:
             return None
 
         targets = self.retrieve_targets(
-            query_embedding, center_node_ids, chunk_results, config)
+            query_embedding, center_node_ids, cypher_node_ids, chunk_results, config)
 
         logger.info(
             f"Expanding subgraph from {len(center_node_ids)} seed nodes (max_hops={config.max_hops})"
