@@ -5,12 +5,14 @@ The search matches any node of the graph (a person, an event...). From each of
 those seeds, the graph is walked to the nearest nodes of the wanted types, which
 are then ranked:
 
-    relevance(target) = sum over its seeds of  score * 0.5 ** distance / log2(1 + n)
+    relevance(target) = sum over its seeds of  score * distance_decay ** distance / log2(1 + n)
 
 - score: the seed's embedding similarity to the question;
-- distance: relationships between the seed and the target (0: the target is a seed);
+- distance: relationships between the seed and the target (0: the target is a seed),
+  each multiplying the score by distance_decay (0.5 by default);
 - n: how many targets the seed reaches at that distance or closer, so that a node
-  shared by many targets (a brand, a country) says little about any of them.
+  shared by many targets (a brand, a country) says little about any of them
+  (left out of the formula without penalize_shared).
 
 A walk stops at the first target it meets: a target is never reached through
 another one.
@@ -25,7 +27,6 @@ from .config import logger
 from .db_adapter import GraphAdapter
 from .models import RetrievalNode, RetrievalTarget, TargetMatch, TargetPathStep
 
-DISTANCE_DECAY = 0.5
 # Relationships read per hop: bounds the walk around very connected nodes.
 MAX_RELATIONSHIPS_PER_HOP = 50_000
 # Seeds reported per target, the most telling first (all count in its relevance).
@@ -125,6 +126,8 @@ def find_targets(
     max_hops: int,
     allowed_rel_types: Optional[List[str]] = None,
     denied_rel_types: Optional[List[str]] = None,
+    distance_decay: float = 0.5,
+    penalize_shared: bool = True,
 ) -> List[RetrievalTarget]:
     """
     The nodes of `target_types` closest to the seeds, best first; empty when none
@@ -162,7 +165,9 @@ def find_targets(
         for target, path in paths.items():
             distance = distances[target]
             sharing = sum(1 for d in distances.values() if d <= distance)
-            weight = score * DISTANCE_DECAY**distance / math.log2(1 + sharing)
+            weight = score * distance_decay**distance
+            if penalize_shared:
+                weight /= math.log2(1 + sharing)
             relevance[target] += weight
             match = TargetMatch(
                 element_id=seed,

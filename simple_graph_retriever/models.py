@@ -46,6 +46,12 @@ class RetrievalConfig(BaseModel):
     target_types: Optional[List[str]] = None
     max_targets: int = Field(default=10, ge=1)
     target_max_hops: int = Field(default=3, ge=0)
+    # Their ranking (see targets.py): the lowest similarity a seed must have to count,
+    # what each relationship of distance multiplies its score by, and whether a seed
+    # shared by many targets counts less.
+    target_min_seed_score: float = Field(default=0.0, ge=0, le=1)
+    target_distance_decay: float = Field(default=0.5, gt=0, le=1)
+    target_penalize_shared: bool = True
 
     @model_validator(mode="before")
     @classmethod

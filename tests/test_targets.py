@@ -191,8 +191,38 @@ def test_a_node_found_by_cypher_counts_below_the_threshold():
     assert list(r.iter_retrieve_graph("who dances?", config))[-1].result == result
 
 
-def test_a_node_found_by_a_community_needs_the_threshold():
-    config = RetrievalConfig(target_types=FILM)
-    r = retriever(graph(), FakeQdrant(by_id_score=0.1))
-    assert r.retrieve_targets([0.1, 0.2], ["dance"], [], [], config) == []
-    assert ids(r.retrieve_targets([0.1, 0.2], ["dance"], ["dance"], [], config)) == ["A"]
+def test_the_lowest_score_of_a_seed():
+    def targets(**config):
+        r = retriever(graph(), FakeQdrant(by_id_score=0.1))
+        config = RetrievalConfig(use_communities=False, target_types=FILM, **config)
+        return r.retrieve_graph("q", config).targets
+
+    # Every seed counts by default; the limit applies to the node search's seeds too.
+    assert targets()[0].relevance == pytest.approx(0.8 * 0.5 + 0.1 * 0.25)
+    assert targets(target_min_seed_score=0.2)[0].relevance == pytest.approx(0.8 * 0.5)
+    assert targets(target_min_seed_score=0.9) == []
+
+
+def test_the_distance_decay():
+    (near,) = search({"woman": 0.8}, distance_decay=0.1)
+    assert near.relevance == pytest.approx(0.8 * 0.1)
+    (far,) = search({"dance": 0.8}, distance_decay=1)
+    assert far.relevance == pytest.approx(0.8)
+    for wrong in (0, 1.1):
+        with pytest.raises(ValueError):
+            RetrievalConfig(target_distance_decay=wrong)
+
+
+def test_a_shared_seed_counts_in_full_without_the_penalty():
+    shared = search({"nike": 0.8})
+    full = search({"nike": 0.8}, penalize_shared=False)
+    assert [t.relevance for t in shared] == pytest.approx([0.8 * 0.5 / 2] * 3)
+    assert [t.relevance for t in full] == pytest.approx([0.8 * 0.5] * 3)
+
+
+def test_the_ranking_settings_reach_the_search():
+    config = RetrievalConfig(
+        use_communities=False, target_types=FILM,
+        target_distance_decay=1, target_penalize_shared=False)
+    r = retriever(graph(), FakeQdrant())
+    assert r.retrieve_graph("q", config).targets[0].relevance == pytest.approx(0.8 + 0.7)

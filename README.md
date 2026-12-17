@@ -252,6 +252,7 @@ Every node and relationship on those paths is returned once, with **all its prop
 | `use_nl2cypher`, `nl2cypher_mode`, `nl2cypher_config` | `True`, `"seed_nodes"`, `CypherGenerationConfig(top_k_schema=10, max_queries=3, result_limit=50)` | 5 |
 | `max_hops`, `allowed_rel_types`, `denied_rel_types` | 1, `None`, `None` | 6 |
 | `target_types`, `max_targets`, `target_max_hops` | `None`, 10, 3 | [Closest nodes of a type](#closest-nodes-of-a-type) |
+| `target_min_seed_score`, `target_distance_decay`, `target_penalize_shared` | 0, 0.5, `True` | How those nodes are ranked |
 | `include_scores` | `False` | 7 |
 
 **Renamed in 1.0.0rc36.** A chunk is one node as a search text, so the parameters are named after nodes: `use_chunks` is now `use_nodes`, `max_chunks` is `max_seed_nodes`, `chunk_score_threshold` is `node_score_threshold` and `chunk_score_drop_off_pct` is `node_score_drop_off_pct`. `RetrievalConfig` still accepts the old names, with a `DeprecationWarning` (the new one wins when both are given). Two renames have no fallback: the score that `include_scores=True` leaves on a node is `node_score` (was `chunk_score`), and the streamed step is `key="nodes"` (was `"chunks"`).
@@ -325,12 +326,12 @@ for target in result.targets:
 It uses the labels of the graph only: nothing to index again. Each node the search found (the seeds) is followed for up to `target_max_hops` relationships, in either direction and through the relationship types allowed by `allowed_rel_types` / `denied_rel_types`, stopping at the first target. Then:
 
 ```
-relevance(target) = sum over its seeds of  score * 0.5 ^ distance / log2(1 + n)
+relevance(target) = sum over its seeds of  score * target_distance_decay ^ distance / log2(1 + n)
 ```
 
-- `score` is the seed's embedding similarity to the question. Seeds from a community or a generated Cypher query get theirs too: those from a community count only above `node_score_threshold`, those from Cypher always count, since the query picked them for the question.
-- `distance` is the number of relationships to the target (0 when the search found the target itself).
-- `n` is how many targets the seed reaches at that distance or closer: a brand linked to every film says little about any of them.
+- `score` is the seed's embedding similarity to the question. Seeds from a community or a generated Cypher query get theirs too, whatever `node_score_threshold`. Seeds under `target_min_seed_score` (0) do not count.
+- `distance` is the number of relationships to the target (0 when the search found the target itself). `target_distance_decay` (0.5, above 0 and up to 1) is what each one multiplies the score by: near 0 only the closest targets matter, at 1 the distance does not count.
+- `n` is how many targets the seed reaches at that distance or closer: a brand linked to every film says little about any of them. `target_penalize_shared=False` leaves this division out.
 
 `relevance` only orders the targets of one search: it is not a probability. `targets` is empty when no seed is close enough to a target. The rest of the result is the same as without `target_types`. More seeds (`max_seed_nodes`) give more to rank from.
 
